@@ -1,12 +1,18 @@
-import { useMemo } from 'react'
+import { useMemo, useState, useEffect } from 'react'
 
 export function useChartData(events) {
+  // Tick every second so the time window shifts smoothly regardless of event rate
+  const [tick, setTick] = useState(0)
+  useEffect(() => {
+    const id = setInterval(() => setTick((t) => t + 1), 1000)
+    return () => clearInterval(id)
+  }, [])
+
   return useMemo(() => {
     const now = Date.now()
-    const bucketMs = 10_000
+    const bucketMs = 3_000  // 3-second buckets → 90-second window, events spread quickly
     const buckets = Array.from({ length: 30 }, (_, i) => ({
-      t: now - (29 - i) * bucketMs,
-      label: i,
+      label: `${-(29 - i) * 3}s`,
       ALLOWED: 0,
       WARNED: 0,
       BLOCKED: 0
@@ -21,5 +27,6 @@ export function useChartData(events) {
     })
 
     return buckets
-  }, [events])
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [events, tick])
 }

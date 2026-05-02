@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useBizStore } from '../../store/bizStore'
 import { startEmitter, stopEmitter } from '../../mock/eventEmitter'
+import { connectWithFallback, sentinelAPI } from '../../services/api'
 import { Titlebar } from '../../components/layout/Titlebar'
 import { MetricsRow } from '../../components/layout/MetricsRow'
 import { TimelineChart } from '../../components/layout/TimelineChart'
@@ -15,15 +17,30 @@ import { RiskBadge } from '../../components/ui/RiskBadge'
 import { isToday, format } from 'date-fns'
 
 export function BizDashboard() {
-  const { events, alerts, selectedEventId, addEvent, selectEvent, clearSelection, clear } =
+  const navigate = useNavigate()
+  const { events, alerts, selectedEventId, addEvent, selectEvent, clearSelection, clear, blockUser, unblockUser } =
     useBizStore()
   const [activeTab, setActiveTab] = useState('activity')
   const [search, setSearch] = useState('')
+  const [liveSource, setLiveSource] = useState('connecting')
 
   useEffect(() => {
-    startEmitter((e) => addEvent(e), 'business')
+    const cleanup = connectWithFallback({
+      onEvent: (e) => addEvent(e),
+      onFallback: () => {
+        setLiveSource('mock')
+        startEmitter((e) => addEvent(e), 'business')
+      },
+      timeoutMs: 2000,
+    })
+    const checkTimer = setTimeout(() => {
+      if (sentinelAPI.connected) setLiveSource('backend')
+    }, 2500)
+
     return () => {
+      cleanup()
       stopEmitter()
+      clearTimeout(checkTimer)
       clear()
     }
   }, [])
@@ -61,7 +78,12 @@ export function BizDashboard() {
       value: events.filter((e) => e.riskLevel === 'CRITICAL').length,
       variant: 'red'
     },
-    { label: 'Alerts', value: alerts.length, variant: 'violet' }
+    { label: 'Alerts', value: alerts.length, variant: 'violet' },
+    {
+      label: 'Source',
+      value: liveSource === 'backend' ? '● Backend' : liveSource === 'mock' ? '◌ Mock' : '… Connecting',
+      variant: liveSource === 'backend' ? 'green' : 'default'
+    }
   ]
 
   const alertEvents = events.filter(
@@ -80,7 +102,7 @@ export function BizDashboard() {
         background: 'var(--bg-base)'
       }}
     >
-      <Titlebar title="Sentinel · Application" />
+      <Titlebar title="Sentinel · Application" onBack={() => navigate('/')} />
       <MetricsRow chips={chips} />
       <TimelineChart events={events} />
       <SearchBar value={search} onChange={setSearch} placeholder="Search events, users..." />

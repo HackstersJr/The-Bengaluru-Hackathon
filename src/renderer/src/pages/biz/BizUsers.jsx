@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { ChevronUp, ChevronDown, Loader2 } from 'lucide-react'
 import { useBizStore } from '../../store/bizStore'
+import { sentinelAPI } from '../../services/api'
 import { formatDistanceToNow } from 'date-fns'
 
 function RiskBar({ score }) {
@@ -52,9 +53,20 @@ export function BizUsers() {
 
   const handleBlock = async (user) => {
     setBlockingId(user.id)
-    await new Promise((r) => setTimeout(r, 150))
+    // Optimistic update immediately
     if (user.isBlocked) unblockUser(user.id)
     else blockUser(user.id)
+
+    // Also call backend if connected (fire-and-forget)
+    if (sentinelAPI.connected) {
+      try {
+        if (user.isBlocked) await sentinelAPI.unblockUser(user.id)
+        else await sentinelAPI.blockUser(user.id)
+      } catch {
+        // backend call failed — optimistic state already set, leave it
+      }
+    }
+    await new Promise((r) => setTimeout(r, 150))
     setBlockingId(null)
   }
 

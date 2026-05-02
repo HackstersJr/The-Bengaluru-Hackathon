@@ -1,3 +1,4 @@
+
 # Claude Code Prompt — Sentinel Frontend Build
 
 Paste this entire prompt into Claude Code to start the build.

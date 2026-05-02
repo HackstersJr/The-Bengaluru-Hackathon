@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useDevStore } from '../../store/devStore'
 import { startEmitter, stopEmitter } from '../../mock/eventEmitter'
+import { connectWithFallback } from '../../services/api'
 import { Titlebar } from '../../components/layout/Titlebar'
 import { MetricsRow } from '../../components/layout/MetricsRow'
 import { TimelineChart } from '../../components/layout/TimelineChart'
@@ -14,7 +15,6 @@ import { ActionBadge } from '../../components/ui/ActionBadge'
 import { RiskBadge } from '../../components/ui/RiskBadge'
 import { isToday } from 'date-fns'
 import { format } from 'date-fns'
-import { ArrowLeft } from 'lucide-react'
 
 export function DevDashboard() {
   const navigate = useNavigate()
@@ -22,11 +22,28 @@ export function DevDashboard() {
     useDevStore()
   const [activeTab, setActiveTab] = useState('activity')
   const [search, setSearch] = useState('')
+  const [liveSource, setLiveSource] = useState('connecting') // 'connecting' | 'backend' | 'mock'
 
   useEffect(() => {
-    startEmitter((e) => addEvent(e), 'developer')
+    const cleanup = connectWithFallback({
+      onEvent: (e) => addEvent(e),
+      onFallback: () => {
+        setLiveSource('mock')
+        startEmitter((e) => addEvent(e), 'developer')
+      },
+      timeoutMs: 2000,
+    })
+    // If backend connected successfully, mark it
+    const checkTimer = setTimeout(() => {
+      import('../../services/api').then(({ sentinelAPI }) => {
+        if (sentinelAPI.connected) setLiveSource('backend')
+      })
+    }, 2500)
+
     return () => {
+      cleanup()
       stopEmitter()
+      clearTimeout(checkTimer)
       clear()
     }
   }, [])
@@ -63,7 +80,12 @@ export function DevDashboard() {
       value: events.filter((e) => e.riskLevel === 'CRITICAL').length,
       variant: 'red'
     },
-    { label: 'Alerts', value: alerts.length, variant: 'violet' }
+    { label: 'Alerts', value: alerts.length, variant: 'violet' },
+    {
+      label: 'Source',
+      value: liveSource === 'backend' ? '● Backend' : liveSource === 'mock' ? '◌ Mock' : '… Connecting',
+      variant: liveSource === 'backend' ? 'green' : 'default'
+    }
   ]
 
   const alertEvents = events.filter(
@@ -82,7 +104,7 @@ export function DevDashboard() {
         background: 'var(--bg-base)'
       }}
     >
-      <Titlebar title="Sentinel · Developer" />
+      <Titlebar title="Sentinel · Developer" onBack={() => navigate('/')} />
       <MetricsRow chips={chips} />
       <TimelineChart events={events} />
       <SearchBar value={search} onChange={setSearch} placeholder="Search events..." />

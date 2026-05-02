@@ -1,4 +1,4 @@
-import { Minus, Square, X } from 'lucide-react'
+import { Minus, Square, X, ArrowLeft } from 'lucide-react'
 import { useState } from 'react'
 
 function ShieldIcon() {
@@ -9,7 +9,7 @@ function ShieldIcon() {
   )
 }
 
-export function Titlebar({ title = 'Sentinel' }) {
+export function Titlebar({ title = 'Sentinel', onBack }) {
   const [closeHover, setCloseHover] = useState(false)
 
   return (
@@ -28,6 +28,28 @@ export function Titlebar({ title = 'Sentinel' }) {
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+        {onBack && (
+          <button
+            onClick={onBack}
+            style={{
+              width: 26,
+              height: 26,
+              borderRadius: 5,
+              border: 'none',
+              background: 'transparent',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: 'var(--text-muted)',
+              WebkitAppRegion: 'no-drag'
+            }}
+            onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--bg-base)')}
+            onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+          >
+            <ArrowLeft size={14} />
+          </button>
+        )}
         <span style={{ color: 'var(--accent-violet)' }}>
           <ShieldIcon />
         </span>
