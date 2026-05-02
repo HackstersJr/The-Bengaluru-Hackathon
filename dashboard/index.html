@@ -78,6 +78,18 @@
                 <div id="dev-loader" class="loader-container" style="display:none;">
                     <div class="spinner"></div>
                     <p id="dev-status">Provisioning Docker Container...</p>
+                    <div id="dev-console" style="margin-top: 15px; background: #1e1e1e; color: #d4d4d4; padding: 10px; border-radius: 6px; font-family: 'Consolas', monospace; font-size: 10px; text-align: left; max-height: 120px; overflow-y: auto; border: 1px solid #333;">
+                        > Sentinel Console Initialized...
+                    </div>
+                </div>
+
+                <div class="existing-containers-section" style="margin-top: 40px; border-top: 1px solid var(--border-color); padding-top: 20px;">
+                    <h3>Active Sandboxes</h3>
+                    <p class="subtitle" style="font-size: 12px;">Existing containers found on this system.</p>
+                    <div id="existing-containers-list" class="mini-app-list">
+                        <!-- Containers will be injected here -->
+                        <div style="padding: 10px; color: var(--text-secondary); font-size: 13px;">Scanning for active sandboxes...</div>
+                    </div>
                 </div>
             </div>
         </div>
@@ -114,6 +126,73 @@
                     <div class="app-action">Monitor</div>
                 </div>
             </div>
+        </div>
+
+        <!-- View 3.5: Developer Sandbox Monitor -->
+        <div id="view-dev-monitor" class="view">
+            <div class="app-context-header">
+                <button class="text-btn" onclick="switchView('view-dev')">Back to Config</button>
+                <div class="current-app-name">Active Sandbox: hardened-vs-code</div>
+            </div>
+
+            <!-- Sandbox Stats -->
+            <div class="monitor-summary">
+                <div class="chart-container">
+                    <canvas id="sandboxChart"></canvas>
+                </div>
+                <div class="metrics-mini">
+                    <div class="mini-metric">
+                        <span class="m-label">CPU Usage</span>
+                        <span class="m-value" id="sandbox-cpu">12%</span>
+                    </div>
+                    <div class="mini-metric">
+                        <span class="m-label">Security Policy</span>
+                        <span class="m-value" style="color: var(--badge-green);">STRICT</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Toolbar -->
+            <div class="toolbar" style="padding-top: 0;">
+                <div class="filters">
+                    <div class="list-header" style="border:none; padding:0;">Live Sandbox Audit</div>
+                    <div class="spacer"></div>
+                    <button class="text-btn text-accent">Terminal Access</button>
+                </div>
+            </div>
+
+            <!-- Main Content -->
+            <main class="content-area">
+                <div class="list-container">
+                    <div class="event-list" id="dev-event-list">
+                        <!-- Dynamic Sandbox Events -->
+                    </div>
+                </div>
+            </main>
+
+            <!-- Bottom Navigation -->
+            <nav class="bottom-nav">
+                <div class="nav-item active" onclick="filterDevEvents('all', this)">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
+                    <span>Summary</span>
+                </div>
+                <div class="nav-item" onclick="filterDevEvents('shell', this)">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
+                    <span>Shells</span>
+                </div>
+                <div class="nav-item" onclick="filterDevEvents('prompt', this)">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
+                    <span>Prompts</span>
+                </div>
+                <div class="nav-item" onclick="filterDevEvents('file', this)">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"></path><polyline points="13 2 13 9 20 9"></polyline></svg>
+                    <span>Files</span>
+                </div>
+                <div class="nav-item" onclick="filterDevEvents('db', this)">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path></svg>
+                    <span>DB</span>
+                </div>
+            </nav>
         </div>
 
         <!-- View 4: Business Monitor (Feed for specific app) -->

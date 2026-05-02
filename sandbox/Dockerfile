@@ -1,41 +1,43 @@
-# Stage 1: Build/Setup
-FROM alpine:3.19
+FROM ubuntu:22.04
 
-# Prevent APK from caching and install minimal dev tools
-RUN apk add --no-cache \
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Install SSH and basic tools
+RUN apt-get update && apt-get install -y \
+    openssh-server \
     python3 \
-    py3-pip \
-    git \
     curl \
-    bash \
-    sudo
+    git \
+    sudo \
+    wget \
+    && rm -rf /var/lib/apt/lists/*
 
-# Create a non-root user 'sentinel-dev'
-RUN addgroup -S sentinel-group && \
-    adduser -S sentinel-dev -G sentinel-group -h /home/sentinel-dev -s /bin/bash
+# Install python dependencies for security monitor
+RUN apt-get update && apt-get install -y python3-psutil
 
-# Set up working directory
+# Pre-install VS Code Server (Commit: 7d842fb85a0275a4a8e4d7e040d2625abbf7f084)
+RUN mkdir -p /home/sentinel-dev/.vscode-server/bin/7d842fb85a0275a4a8e4d7e040d2625abbf7f084 && \
+    wget -qO- https://update.code.visualstudio.com/commit:7d842fb85a0275a4a8e4d7e040d2625abbf7f084/server-linux-x64/stable | tar -xz -C /home/sentinel-dev/.vscode-server/bin/7d842fb85a0275a4a8e4d7e040d2625abbf7f084 --strip-components 1
+
+# Copy security monitor
+COPY ./monitor/monitor.py /home/sentinel-dev/monitor.py
+
+# Setup SSH
+RUN mkdir -p /run/sshd && \
+    echo "PasswordAuthentication yes" >> /etc/ssh/sshd_config && \
+    echo "PermitRootLogin no" >> /etc/ssh/sshd_config && \
+    echo "AllowTcpForwarding yes" >> /etc/ssh/sshd_config && \
+    echo "X11Forwarding yes" >> /etc/ssh/sshd_config
+
+# Setup user
+RUN useradd -m -s /bin/bash sentinel-dev && \
+    echo 'sentinel-dev:sentinel-pass' | chpasswd
+
+# Setup app directory
 WORKDIR /home/sentinel-dev/app
-RUN chown -R sentinel-dev:sentinel-group /home/sentinel-dev
+RUN chown -R sentinel-dev:sentinel-dev /home/sentinel-dev
 
-# Remove dangerous binaries or restrict them
-# For a hardened sandbox, we might want to remove 'sudo' or restrict it
-# but for now we'll just ensure the user isn't in sudoers.
-RUN rm -rf /var/cache/apk/*
+EXPOSE 22 8080
 
-# Switch to the non-root user
-USER sentinel-dev
-
-# Set environment variables
-ENV PS1="[sentinel-sandbox] \w \$ "
-ENV PYTHONUNBUFFERED=1
-
-# Expose a default port (placeholder for app development)
-EXPOSE 8080
-
-# Health check to ensure the container is running and healthy
-HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-    CMD curl -f http://localhost:8080/ || exit 1
-
-# Default command
-CMD ["/bin/bash"]
+# Start sshd with logging
+CMD ["/usr/sbin/sshd", "-D", "-e"]

