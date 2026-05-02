@@ -15,8 +15,17 @@ function createWindow () {
 
   win.loadFile('index.html');
   
-  // Open DevTools automatically during development (can comment out later)
-  // win.webContents.openDevTools();
+  // START SENTINEL BACKEND
+  const { spawn } = require('child_process');
+  const backendPath = path.join(__dirname, '..', 'backend', 'main.py');
+  const pythonProcess = spawn('python', [backendPath]);
+
+  pythonProcess.stdout.on('data', (data) => console.log(`Backend: ${data}`));
+  pythonProcess.stderr.on('data', (data) => console.error(`Backend Error: ${data}`));
+
+  app.on('will-quit', () => {
+    pythonProcess.kill();
+  });
 }
 
 app.whenReady().then(() => {

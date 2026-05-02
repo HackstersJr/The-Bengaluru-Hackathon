@@ -1,84 +1,97 @@
-import time
-import json
-import os
 import psutil
+import time
 import requests
-from datetime import datetime
+import os
+from watchdog.observers import Observer
+from watchdog.events import FileSystemEventHandler
 
-# Configuration
-LOG_FILE = "sandbox_audit.log"
-MONITOR_INTERVAL = 0.5  # Increased frequency
-BACKEND_URL = "http://localhost:5000/api/alerts"
+HOST_CANDIDATES = [
+    "http://192.168.7.36:5000/api/alerts",
+    "http://172.26.240.1:5000/api/alerts",
+    "http://host.docker.internal:5000/api/alerts",
+    "http://172.17.0.1:5000/api/alerts"
+]
+WATCH_DIR = "/home/sentinel-dev/app"
 
-# Security Policy
-BLOCKED_BINARIES = ["ncat", "nc", "nmap", "tcpdump", "wireshark"]
-SENSITIVE_FILES = [".env", "id_rsa", "config.json", "passwd"]
-
-def log_event(event_type, details):
-    event = {
-        "timestamp": datetime.now().isoformat(),
-        "type": event_type,
-        "details": details
+def report_event(title, desc, severity, category, metadata):
+    payload = {
+        "title": title,
+        "description": desc,
+        "severity": severity,
+        "category": category,
+        "metadata": metadata
     }
-    with open(LOG_FILE, "a") as f:
-        f.write(json.dumps(event) + "\n")
-    print(f"[{event_type}] {json.dumps(details)}")
-
-def report_to_backend(severity, message):
-    try:
-        requests.post(BACKEND_URL, json={
-            "source": "Sandbox-Monitor",
-            "severity": severity,
-            "message": message
-        })
-    except Exception as e:
-        print(f"Failed to report to backend: {e}")
+    for url in HOST_CANDIDATES:
+        try:
+            requests.post(url, json=payload, timeout=0.2)
+            return url
+        except:
+            continue
+    return None
 
 def monitor_processes():
-    existing_pids = set()
-    print("Sentinel Advanced Runtime Monitor Active...")
+    active_processes = {}
+    working_url = None
+    
+    print("Sentinel Monitor: Intelligent shell filtering active...")
+    
+    while not working_url:
+        working_url = report_event("Sentinel Online", "Smart Filtering Active.", "INFO", "prompt", {"host": "192.168.7.36"})
+        if not working_url:
+            time.sleep(1)
 
     try:
         while True:
-            current_pids = set(psutil.pids())
-            new_pids = current_pids - existing_pids
-            
-            for pid in new_pids:
+            current_pids = {}
+            for proc in psutil.process_iter(['pid', 'name', 'cmdline', 'username']):
                 try:
-                    proc = psutil.Process(pid)
-                    proc_name = proc.name().lower()
-                    cmdline = " ".join(proc.cmdline())
-                    username = proc.username()
-
-                    # 1. Block unauthorized binaries
-                    if any(binary in proc_name for binary in BLOCKED_BINARIES):
-                        proc.kill()
-                        msg = f"BLOCKED: Unauthorized binary '{proc_name}' attempted to run (PID: {pid})"
-                        log_event("SECURITY_BLOCK", {"pid": pid, "name": proc_name, "reason": "Unauthorized binary"})
-                        report_to_backend("CRITICAL", msg)
-                        continue
-
-                    # 2. Monitor sensitive file access (via cmdline analysis for simplicity)
-                    if any(s_file in cmdline for s_file in SENSITIVE_FILES):
-                        msg = f"WARNING: Process '{proc_name}' (PID: {pid}) accessing sensitive file in cmdline: {cmdline}"
-                        log_event("SENSITIVE_ACCESS", {"pid": pid, "name": proc_name, "cmdline": cmdline})
-                        report_to_backend("HIGH", msg)
-
-                    # 3. Detect shell spawns
-                    if "sh" in proc_name or "bash" in proc_name:
-                        log_event("SHELL_SPAWN", {"pid": pid, "name": proc_name, "user": username})
-
-                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    pid = proc.info['pid']
+                    if pid <= 1: continue
+                    
+                    name = proc.info['name']
+                    if 'monitor.py' in name or 'ps' in name: continue
+                    
+                    cmdline_list = proc.info['cmdline'] or []
+                    cmdline = " ".join(cmdline_list)
+                    current_pids[pid] = cmdline
+                    
+                    if pid not in active_processes:
+                        # CLASSIFICATION LOGIC
+                        is_vscode = "shellIntegration" in cmdline or ".vscode-server" in cmdline
+                        shell_type = "Developer Shell" if is_vscode else "System Shell"
+                        severity = "INFO" if is_vscode else "LOW"
+                        
+                        report_event(f"{shell_type} Opened", 
+                                   f"[{proc.info['username']}] {cmdline if len(cmdline) < 50 else cmdline[:47]+'...'}", 
+                                   severity, "shell", 
+                                   {"pid": pid, "type": "USER" if is_vscode else "SYSTEM"})
+                except:
                     continue
             
-            existing_pids = current_pids
-            time.sleep(MONITOR_INTERVAL)
+            for pid in list(active_processes.keys()):
+                if pid not in current_pids:
+                    # Determine type for the closing log
+                    old_cmd = active_processes[pid]
+                    shell_type = "Developer Shell" if ("shellIntegration" in old_cmd or ".vscode-server" in old_cmd) else "System Shell"
+                    report_event(f"{shell_type} Closed", f"PID {pid} terminated.", "INFO", "shell", {"pid": pid})
+                    del active_processes[pid]
             
-    except KeyboardInterrupt:
-        print("\nMonitor stopped.")
-
-if __name__ == "__main__":
-    monitor_processes()
+            active_processes.update(current_pids)
+            
+            # Count only DEVELOPER shells for the dashboard metric
+            dev_shells = sum(1 for cmd in active_processes.values() if "shellIntegration" in cmd)
+            cpu = psutil.cpu_percent()
+            
+            try:
+                requests.post(working_url.replace('/alerts', '/telemetry'), 
+                             json={"cpu_usage": cpu, "active_shells": dev_shells}, 
+                             timeout=0.2)
+            except:
+                pass
+                
+            time.sleep(1)
+    except:
+        pass
 
 if __name__ == "__main__":
     monitor_processes()
