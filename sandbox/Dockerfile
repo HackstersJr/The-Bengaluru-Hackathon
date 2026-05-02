@@ -2,42 +2,42 @@ FROM ubuntu:22.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-# Install SSH and basic tools
+# 1. Install standard tools
 RUN apt-get update && apt-get install -y \
     openssh-server \
     python3 \
+    python3-psutil \
+    python3-watchdog \
     curl \
     git \
     sudo \
     wget \
+    tar \
     && rm -rf /var/lib/apt/lists/*
 
-# Install python dependencies for security monitor
-RUN apt-get update && apt-get install -y python3-psutil
+# 2. Pre-install the EXACT VS Code Server version (Commit: 034f571df509819cc10b0c8129f66ef77a542f0e)
+# We use a loop and retries to ensure it doesn't get stuck
+RUN mkdir -p /home/sentinel-dev/.vscode-server/bin/034f571df509819cc10b0c8129f66ef77a542f0e && \
+    (wget --tries=10 --timeout=15 -qO- https://update.code.visualstudio.com/commit:034f571df509819cc10b0c8129f66ef77a542f0e/server-linux-x64/stable | tar -xz -C /home/sentinel-dev/.vscode-server/bin/034f571df509819cc10b0c8129f66ef77a542f0e --strip-components 1 || \
+     curl -L --retry 5 https://update.code.visualstudio.com/commit:034f571df509819cc10b0c8129f66ef77a542f0e/server-linux-x64/stable | tar -xz -C /home/sentinel-dev/.vscode-server/bin/034f571df509819cc10b0c8129f66ef77a542f0e --strip-components 1)
 
-# Pre-install VS Code Server (Commit: 7d842fb85a0275a4a8e4d7e040d2625abbf7f084)
-RUN mkdir -p /home/sentinel-dev/.vscode-server/bin/7d842fb85a0275a4a8e4d7e040d2625abbf7f084 && \
-    wget -qO- https://update.code.visualstudio.com/commit:7d842fb85a0275a4a8e4d7e040d2625abbf7f084/server-linux-x64/stable | tar -xz -C /home/sentinel-dev/.vscode-server/bin/7d842fb85a0275a4a8e4d7e040d2625abbf7f084 --strip-components 1
-
-# Copy security monitor
-COPY ./monitor/monitor.py /home/sentinel-dev/monitor.py
-
-# Setup SSH
+# 3. Setup SSH
 RUN mkdir -p /run/sshd && \
     echo "PasswordAuthentication yes" >> /etc/ssh/sshd_config && \
     echo "PermitRootLogin no" >> /etc/ssh/sshd_config && \
     echo "AllowTcpForwarding yes" >> /etc/ssh/sshd_config && \
-    echo "X11Forwarding yes" >> /etc/ssh/sshd_config
+    echo "AddressFamily inet" >> /etc/ssh/sshd_config
 
-# Setup user
+# 4. Setup user
 RUN useradd -m -s /bin/bash sentinel-dev && \
     echo 'sentinel-dev:sentinel-pass' | chpasswd
 
-# Setup app directory
+# 5. Setup app and permissions
 WORKDIR /home/sentinel-dev/app
-RUN chown -R sentinel-dev:sentinel-dev /home/sentinel-dev
+COPY ./monitor/monitor.py /home/sentinel-dev/monitor.py
+RUN chown -R sentinel-dev:sentinel-dev /home/sentinel-dev && \
+    chown -R sentinel-dev:sentinel-dev /home/sentinel-dev/.vscode-server
 
 EXPOSE 22 8080
 
-# Start sshd with logging
 CMD ["/usr/sbin/sshd", "-D", "-e"]

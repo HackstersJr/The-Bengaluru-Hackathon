@@ -18,6 +18,19 @@ async function activate(context) {
         });
     });
 
+        const terminalListener = vscode.window.onDidWriteTerminalData ? 
+            vscode.window.onDidWriteTerminalData(e => {
+                // This is a simplified way to track activity
+                const data = e.data.toString().trim();
+                if (data.length > 5) {
+                    reportToSentinel('Prompt/Activity', data, 'INFO', 'prompt');
+                }
+            }) : null;
+        
+        context.subscriptions.push(vscode.window.onDidOpenTerminal(t => {
+            reportToSentinel('New Shell', `Terminal ${t.name} opened`, 'INFO', 'shell');
+        }));
+
     // 2. Monitor Terminal Execution (requires newer VS Code versions)
     let onTerminal = vscode.window.onDidEndTerminalShellExecution ? vscode.window.onDidEndTerminalShellExecution((event) => {
         sendTelemetry('TERMINAL_EXEC', {

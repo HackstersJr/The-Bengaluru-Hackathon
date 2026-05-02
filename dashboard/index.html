@@ -145,6 +145,14 @@
                         <span class="m-label">CPU Usage</span>
                         <span class="m-value" id="sandbox-cpu">12%</span>
                     </div>
+                    <div class="mini-metric" style="border-left: 2px solid var(--accent-blue);">
+                        <span class="m-label">Open Shells</span>
+                        <span class="m-value" id="sandbox-shells">0</span>
+                    </div>
+                    <div class="mini-metric" style="border-left: 2px solid var(--text-secondary);">
+                        <span class="m-label">Closed Shells</span>
+                        <span class="m-value" id="sandbox-closed-shells">0</span>
+                    </div>
                     <div class="mini-metric">
                         <span class="m-label">Security Policy</span>
                         <span class="m-value" style="color: var(--badge-green);">STRICT</span>
@@ -152,8 +160,19 @@
                 </div>
             </div>
 
+            <!-- Active Shell Cards Section -->
+            <div id="active-shells-section" style="padding: 0 20px; margin-bottom: 20px;">
+                <div class="list-header" style="border:none; padding: 10px 0;">Active Terminal Sessions</div>
+                <div id="active-shells-grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 15px;">
+                    <!-- Shell cards will be injected here -->
+                    <div style="grid-column: 1/-1; padding: 20px; border: 1px dashed var(--border-color); border-radius: 8px; text-align: center; color: var(--text-secondary); font-size: 12px;">
+                        No active developer sessions detected.
+                    </div>
+                </div>
+            </div>
+
             <!-- Toolbar -->
-            <div class="toolbar" style="padding-top: 0;">
+            <div class="toolbar" style="padding-top: 0; border-top: 1px solid var(--border-color);">
                 <div class="filters">
                     <div class="list-header" style="border:none; padding:0;">Live Sandbox Audit</div>
                     <div class="spacer"></div>

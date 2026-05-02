@@ -1,251 +1,126 @@
-"""Sentinel Backend — FastAPI server with WebSocket event stream."""
-import asyncio
-import os
-import uuid
-from contextlib import asynccontextmanager
-from datetime import datetime, timezone
-from typing import Optional
-
-import uvicorn
-from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
+import sqlite3
+import datetime
+import json
 
-from guardrail import analyze_input
-from classifier import preload as preload_model
-from state import AppState
-
-load_dotenv()
-
-# ---------------------------------------------------------------------------
-# WebSocket connection manager
-# ---------------------------------------------------------------------------
-
-class ConnectionManager:
-    def __init__(self):
-        self.active: list[WebSocket] = []
-
-    async def connect(self, ws: WebSocket):
-        await ws.accept()
-        self.active.append(ws)
-
-    def disconnect(self, ws: WebSocket):
-        if ws in self.active:
-            self.active.remove(ws)
-
-    async def broadcast(self, data: dict):
-        dead = []
-        for ws in self.active:
-            try:
-                await ws.send_json(data)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            self.disconnect(ws)
-
-
-manager = ConnectionManager()
-state = AppState()
-_start_time = datetime.now(timezone.utc)
-
-
-# ---------------------------------------------------------------------------
-# App setup
-# ---------------------------------------------------------------------------
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    # Kick off model download/load in background so first request isn't slow
-    preload_model()
-    yield
-
-
-app = FastAPI(title="Sentinel", version="1.0.0", lifespan=lifespan)
+app = FastAPI()
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
+class AlertData(BaseModel):
+    title: str
+    description: str
+    severity: str
+    category: str
+    metadata: dict
 
-# ---------------------------------------------------------------------------
-# WebSocket
-# ---------------------------------------------------------------------------
+class TelemetryData(BaseModel):
+    cpu_usage: float
+    active_shells: int = 0
 
-@app.websocket("/events")
-async def events_ws(websocket: WebSocket):
-    await manager.connect(websocket)
-    try:
-        while True:
-            # Keep alive — client can send pings, we just ignore them
-            try:
-                await asyncio.wait_for(websocket.receive_text(), timeout=30)
-            except asyncio.TimeoutError:
-                pass
-    except WebSocketDisconnect:
-        manager.disconnect(websocket)
+def init_db():
+    conn = sqlite3.connect('sentinel_security.db')
+    cursor = conn.cursor()
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS alerts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT,
+            description TEXT,
+            severity TEXT,
+            category TEXT,
+            metadata TEXT,
+            timestamp TEXT
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS active_sessions (
+            pid INTEGER PRIMARY KEY,
+            type TEXT,
+            cmd TEXT,
+            start_time TEXT
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS telemetry (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            cpu_usage REAL,
+            active_shells INTEGER,
+            timestamp TEXT
+        )
+    ''')
+    conn.commit()
+    conn.close()
 
+@app.on_event("startup")
+async def startup_event():
+    init_db()
 
-# ---------------------------------------------------------------------------
-# Request models
-# ---------------------------------------------------------------------------
+@app.post("/api/alerts")
+async def receive_alert(alert: AlertData):
+    conn = sqlite3.connect('sentinel_security.db')
+    cursor = conn.cursor()
+    
+    # Audit log
+    cursor.execute('INSERT INTO alerts (title, description, severity, category, metadata, timestamp) VALUES (?, ?, ?, ?, ?, ?)',
+                   (alert.title, alert.description, alert.severity, alert.category, json.dumps(alert.metadata), datetime.datetime.now().isoformat()))
+    
+    # Session lifecycle management
+    if "Opened" in alert.title and alert.metadata.get('pid'):
+        cursor.execute('INSERT OR REPLACE INTO active_sessions (pid, type, cmd, start_time) VALUES (?, ?, ?, ?)',
+                       (alert.metadata['pid'], alert.metadata.get('type', 'SYSTEM'), alert.description, datetime.datetime.now().strftime("%H:%M:%S")))
+    elif "Closed" in alert.title and alert.metadata.get('pid'):
+        cursor.execute('DELETE FROM active_sessions WHERE pid = ?', (alert.metadata['pid'],))
+        
+    conn.commit()
+    conn.close()
+    return {"status": "ok"}
 
-class AnalyzeRequest(BaseModel):
-    content: str
-    type: str = "PROMPT"
-    source: str = "unknown"
-    mode: str = "business"
-    userId: Optional[str] = None
+@app.post("/api/telemetry")
+async def receive_telemetry(data: TelemetryData):
+    conn = sqlite3.connect('sentinel_security.db')
+    cursor = conn.cursor()
+    cursor.execute('INSERT INTO telemetry (cpu_usage, active_shells, timestamp) VALUES (?, ?, ?)',
+                   (data.cpu_usage, data.active_shells, datetime.datetime.now().isoformat()))
+    conn.commit()
+    conn.close()
+    return {"status": "ok"}
 
+@app.get("/api/active-sessions")
+async def get_active_sessions():
+    conn = sqlite3.connect('sentinel_security.db')
+    conn.row_factory = sqlite3.Row
+    cursor = conn.cursor()
+    cursor.execute('SELECT * FROM active_sessions')
+    rows = cursor.fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
 
-class DirectEventRequest(BaseModel):
-    """Push a pre-formed event (bypasses guardrail — for demo simulator)."""
-    id: Optional[str] = None
-    timestamp: Optional[str] = None
-    mode: str = "business"
-    type: str
-    source: str
-    content: str
-    riskLevel: str
-    category: Optional[str] = None
-    action: str
-    guardrailReason: Optional[str] = None
-    userId: Optional[str] = None
+@app.get("/api/alerts")
+async def get_alerts():
+    conn = sqlite3.connect('sentinel_security.db')
+    conn.row_factory = sqlite3.Row
+    cursor = conn.cursor()
+    cursor.execute('SELECT * FROM alerts ORDER BY id DESC LIMIT 50')
+    rows = cursor.fetchall()
+    conn.close()
+    return [{"time": r['timestamp'][11:19], "title": r['title'], "desc": r['description'], "severity": r['severity'], "category": r['category'], "metadata": r['metadata']} for r in rows]
 
-
-# ---------------------------------------------------------------------------
-# REST endpoints
-# ---------------------------------------------------------------------------
-
-@app.get("/api/status")
-async def get_status():
-    import classifier
-    uptime = int((datetime.now(timezone.utc) - _start_time).total_seconds())
-    model_ready = classifier._pipeline is not None
-    return {
-        "isRunning": True,
-        "mode": os.getenv("SENTINEL_MODE", "business"),
-        "guardrailModel": "hybrid:rules+deberta-v3-injection",
-        "modelReady": model_ready,
-        "uptime": uptime,
-        "connectedClients": len(manager.active),
-    }
-
-
-@app.get("/api/guardrail/status")
-async def guardrail_status():
-    import classifier
-    return {
-        "rulesEngine": "ready",
-        "mlModel": classifier.MODEL_ID,
-        "mlReady": classifier._pipeline is not None,
-        "mlError": classifier._load_error,
-    }
-
-
-@app.get("/api/users")
-async def get_users():
-    return state.get_users()
-
-
-@app.post("/api/users/{user_id}/block")
-async def block_user(user_id: str):
-    user = state.block_user(user_id)
-    if not user:
-        raise HTTPException(404, "User not found")
-    await manager.broadcast({"type": "USER_UPDATE", "user": user})
-    return user
-
-
-@app.post("/api/users/{user_id}/unblock")
-async def unblock_user(user_id: str):
-    user = state.unblock_user(user_id)
-    if not user:
-        raise HTTPException(404, "User not found")
-    await manager.broadcast({"type": "USER_UPDATE", "user": user})
-    return user
-
-
-@app.get("/api/events")
-async def get_events(
-    mode: Optional[str] = None,
-    limit: int = 50,
-    offset: int = 0,
-    minRisk: Optional[str] = None,
-):
-    return state.get_events(mode=mode, min_risk=minRisk, limit=limit, offset=offset)
-
-
-@app.get("/api/container/status")
-async def container_status():
-    uptime = int((datetime.now(timezone.utc) - _start_time).total_seconds())
-    return {
-        "name": "sentinel-dev-container-01",
-        "projectName": "relaticle",
-        "status": "running",
-        "uptimeSeconds": uptime,
-        "agentName": "claude-code-agent",
-    }
-
-
-@app.post("/api/analyze")
-async def analyze(req: AnalyzeRequest):
-    """
-    Core guardrail endpoint. Receives content, runs Claude analysis,
-    stores the event, and broadcasts it to all WebSocket clients.
-    """
-    result = analyze_input(req.content, req.type)
-
-    event = {
-        "id": f"evt_{uuid.uuid4().hex[:10]}",
-        "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-        "mode": req.mode,
-        "type": req.type,
-        "source": req.source,
-        "content": req.content,
-        "riskLevel": result["riskLevel"],
-        "category": result.get("category"),
-        "action": result["action"],
-        "guardrailReason": result.get("explanation"),
-        "userId": req.userId,
-    }
-
-    state.add_event(event)
-    await manager.broadcast(event)
-    return event
-
-
-@app.post("/api/events/push")
-async def push_event(req: DirectEventRequest):
-    """
-    Push a pre-formed event directly (used by the demo simulator).
-    Does NOT call the guardrail — the event is already classified.
-    """
-    event = {
-        "id": req.id or f"evt_{uuid.uuid4().hex[:10]}",
-        "timestamp": req.timestamp or datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-        "mode": req.mode,
-        "type": req.type,
-        "source": req.source,
-        "content": req.content,
-        "riskLevel": req.riskLevel,
-        "category": req.category,
-        "action": req.action,
-        "guardrailReason": req.guardrailReason,
-        "userId": req.userId,
-    }
-    state.add_event(event)
-    await manager.broadcast(event)
-    return event
-
-
-# ---------------------------------------------------------------------------
-# Entry point
-# ---------------------------------------------------------------------------
+@app.get("/api/telemetry")
+async def get_telemetry():
+    conn = sqlite3.connect('sentinel_security.db')
+    conn.row_factory = sqlite3.Row
+    cursor = conn.cursor()
+    cursor.execute('SELECT * FROM telemetry ORDER BY id DESC LIMIT 20')
+    rows = cursor.fetchall()
+    conn.close()
+    return [{"cpu_usage": r['cpu_usage'], "active_shells": r['active_shells'], "time": r['timestamp']} for r in rows]
 
 if __name__ == "__main__":
     port = int(os.getenv("SENTINEL_PORT", 7331))

@@ -210,8 +210,9 @@ window.launchSandbox = function() {
 
 // --- Developer Sandbox Monitor Logic ---
 let currentDevFilter = 'all';
-const devEventList = document.getElementById('dev-event-list');
 const devEventsStore = [];
+const activeShellsMap = new Map(); // Track PID -> {type, cmd, time}
+let totalClosedShells = 0;
 
 function getDevCategoryIcon(category, isDanger) {
     if (isDanger) return '<div class="e-badge bg-red">!</div>';
@@ -223,29 +224,108 @@ function getDevCategoryIcon(category, isDanger) {
     }
 }
 
-function renderDevFeed() {
-    devEventList.innerHTML = '';
-    const filtered = currentDevFilter === 'all' ? devEventsStore : devEventsStore.filter(e => e.category === currentDevFilter);
+function simplifyAuditData(title, desc) {
+    let sTitle = title;
+    let sDesc = desc;
+
+    // Simplify Titles
+    const titleMap = {
+        'Developer Shell Opened': 'User Started Terminal',
+        'Developer Shell Closed': 'User Stopped Terminal',
+        'System Shell Opened': 'Background System Task',
+        'System Shell Closed': 'System Task Finished',
+        'File Created': 'New File Created',
+        'File Modified': 'File Content Updated',
+        'Sentinel Online': 'Sentinel Security Active'
+    };
+
+    if (titleMap[title]) sTitle = titleMap[title];
+
+    // Strip out VS Code Jargon from Descriptions
+    if (sDesc.includes('.vscode-server')) {
+        sDesc = sDesc.replace(/\[sentinel-dev\] .*vscode-server.*shellIntegration-bash\.sh/, '[User] VS Code Terminal');
+        sDesc = sDesc.replace(/\/home\/sentinel-dev\/\.vscode-server\/bin\/[a-f0-9]+\//g, '[IDE Core] ');
+        sDesc = sDesc.replace(/\/home\/sentinel-dev\/\.vscode-server\/cli\/servers\/[a-zA-Z0-9-]+\/server\//g, '[IDE Server] ');
+    }
+
+    return { sTitle, sDesc };
+}
+
+function renderActiveShells() {
+    const grid = document.getElementById('active-shells-grid');
+    if (!grid) return;
     
-    if (filtered.length === 0) {
-        devEventList.innerHTML = '<div style="padding: 20px; text-align: center; color: var(--text-secondary);">Waiting for sandbox activity...</div>';
+    grid.innerHTML = '';
+    
+    if (activeShellsMap.size === 0) {
+        grid.innerHTML = '<div style="grid-column: 1/-1; padding: 20px; border: 1px dashed var(--border-color); border-radius: 8px; text-align: center; color: var(--text-secondary); font-size: 12px;">No active developer sessions detected.</div>';
         return;
     }
 
+    activeShellsMap.forEach((data, pid) => {
+        const card = document.createElement('div');
+        card.style = `
+            background: var(--bg-card);
+            border: 1px solid var(--border-color);
+            border-left: 4px solid ${data.type === 'USER' ? 'var(--accent-blue)' : (data.type === 'AGENT' ? '#a855f7' : '#64748b')};
+            border-radius: 8px;
+            padding: 12px;
+            font-size: 11px;
+            position: relative;
+            transition: all 0.2s ease;
+        `;
+        
+        const typeLabel = data.type === 'USER' ? 'VS CODE' : (data.type === 'AGENT' ? 'AGENT' : 'SYSTEM');
+        const typeColor = data.type === 'USER' ? 'var(--accent-blue)' : (data.type === 'AGENT' ? '#a855f7' : '#64748b');
+
+        card.innerHTML = `
+            <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
+                <span style="color: ${typeColor}; font-weight: bold; font-size: 9px;">${typeLabel}</span>
+                <span style="color: var(--text-secondary);">PID: ${pid}</span>
+            </div>
+            <div style="color: var(--text-primary); font-weight: 500; margin-bottom: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                ${data.cmd}
+            </div>
+            <div style="color: var(--text-secondary); font-size: 9px;">Started: ${data.time}</div>
+            <div class="pulse-dot" style="position: absolute; top: 12px; right: 12px; width: 6px; height: 6px; background: #22c55e; border-radius: 50%;"></div>
+        `;
+        grid.appendChild(card);
+    });
+}
+
+function renderDevFeed() {
+    devEventList.innerHTML = '';
+    
+    // Total Closed count can be estimated or tracked separately
+    const closedEl = document.getElementById('sandbox-closed-shells');
+    if (closedEl) {
+        const closedCount = devEventsStore.filter(e => e.title.includes("Closed")).length;
+        closedEl.textContent = closedCount;
+    }
+
+    renderActiveShells();
+
+    // Filter and render the audit logs
+    const filtered = (currentDevFilter === 'all') 
+        ? devEventsStore 
+        : devEventsStore.filter(e => e.category.toLowerCase() === currentDevFilter.toLowerCase());
+    
     filtered.forEach(e => {
         const row = document.createElement('div');
-        row.className = 'event-item';
-        if (e.isDanger) row.classList.add('danger-bg');
-
+        row.className = 'event-row';
+        
+        const { sTitle, sDesc } = simplifyAuditData(e.title, e.desc);
+        
+        const isDanger = e.severity === 'HIGH' || e.severity === 'CRITICAL';
+        const displayTag = e.category ? e.category.toUpperCase() : 'INFO';
+        
         let html = `
-            <div class="e-time">${e.time}</div>
-            ${getDevCategoryIcon(e.category, e.isDanger)}
-            <div class="e-title">${e.title}</div>
+            <div class="e-time">${e.time || '00:00'}</div>
+            <div class="e-title">${sTitle}</div>
         `;
-        if (e.tag) {
-            html += `<div class="e-tag ${e.isDanger ? 'tag-danger' : 'tag-warning'}">${e.tag}</div>`;
-        }
-        html += `<div class="e-desc">${e.desc}</div>`;
+        
+        html += `<div class="e-tag ${isDanger ? 'tag-danger' : 'tag-warning'}">${displayTag}</div>`;
+        html += `<div class="e-desc">${sDesc}</div>`;
         row.innerHTML = html;
         devEventList.appendChild(row);
     });
@@ -620,17 +700,47 @@ async function fetchSentinelData() {
     }
 }
 
-// Initial populate
-for(let i=0; i<30; i++) { createMockEvent(); }
-badgePrompt.style.display = 'none';
+async function fetchSentinelData() {
+    try {
+        // 1. Fetch CPU/Telemetry
+        const telResponse = await fetch('http://127.0.0.1:5000/api/telemetry');
+        const telemetry = await telResponse.json();
+        if (telemetry && telemetry.length > 0) {
+            const latest = telemetry[telemetry.length - 1];
+            updateChart(latest.cpu_usage);
+            
+            const cpuEl = document.getElementById('sandbox-cpu');
+            if (cpuEl) cpuEl.textContent = `${Math.round(latest.cpu_usage)}%`;
+        }
 
+        // 2. Fetch Active Shell Sessions for the Grid
+        const sessionResponse = await fetch('http://127.0.0.1:5000/api/active-sessions');
+        const sessions = await sessionResponse.json();
+        activeShellsMap.clear();
+        sessions.forEach(s => {
+            activeShellsMap.set(s.pid, { type: s.type, cmd: s.cmd, time: s.start_time });
+        });
+
+        // 3. Fetch Alerts/Audit Logs
+        const alertResponse = await fetch('http://127.0.0.1:5000/api/alerts');
+        const alerts = await alertResponse.json();
+        
+        devEventsStore.length = 0;
+        alerts.forEach(a => devEventsStore.push(a));
+        renderDevFeed();
+
+        // Update the Open Shells metric based on the real session count
+        const shellEl = document.getElementById('sandbox-shells');
+        if (shellEl) shellEl.textContent = activeShellsMap.size;
+        
+    } catch (err) {
+        console.error("Failed to fetch Sentinel data:", err);
+    }
+}
+
+// Initial populate
 document.addEventListener('DOMContentLoaded', () => {
     initChart();
-    // Start real data polling
-    setInterval(fetchSentinelData, 2000);
+    // Aggressive polling for the demo
+    setInterval(fetchSentinelData, 1000);
 });
-
-setInterval(() => {
-    createMockEvent();
-    updateChart();
-}, 1500);
