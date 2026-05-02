@@ -123,5 +123,6 @@ async def get_telemetry():
     return [{"cpu_usage": r['cpu_usage'], "active_shells": r['active_shells'], "time": r['timestamp']} for r in rows]
 
 if __name__ == "__main__":
-    import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=5000)
+    port = int(os.getenv("SENTINEL_PORT", 7331))
+    print(f"Starting Sentinel backend on port {port}")
+    uvicorn.run(app, host="0.0.0.0", port=port, log_level="info")
